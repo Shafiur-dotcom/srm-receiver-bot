@@ -1,0 +1,103 @@
+import telebot
+from telebot import types
+import sqlite3
+import openpyxl
+import io
+from flask import Flask
+from threading import Thread
+
+# --- Render Keep Alive ---
+app = Flask('')
+@app.route('/')
+def home():
+    return "SRM BOT IS LIVE"
+
+def run():
+    app.run(host='0.0.0.0', port=8080)
+
+def keep_alive():
+    t = Thread(target=run)
+    t.daemon = True
+    t.start()
+
+keep_alive()
+
+# --- Bot Settings ---
+API_TOKEN = '8776209954:AAFf_lx3KQ0H0wQFeW6sNDWwQQ9O0UZw9lY'
+ADMIN_ID = 6975210933 
+SUPPORT_USER = "@Shafiur275" 
+
+bot = telebot.TeleBot(API_TOKEN)
+conn = sqlite3.connect('srm_render.db', check_same_thread=False)
+cursor = conn.cursor()
+cursor.execute('CREATE TABLE IF NOT EXISTS users (user_id INTEGER UNIQUE, total_ids INTEGER DEFAULT 0)')
+conn.commit()
+
+cat_status = {"ig": "🔴", "2fa": "🔴", "fb": "🔴", "00fd": "🔴", "30fd": "🔴"}
+
+@bot.message_handler(commands=['start'])
+def start(message):
+    cursor.execute('INSERT OR IGNORE INTO users (user_id, total_ids) VALUES (?, 0)', (message.chat.id,))
+    conn.commit()
+    markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
+    markup.add("📞 Support ID", "📤 Submit File", "⚙️ Payment Setting")
+    bot.send_message(message.chat.id, "Welcome to SRM! Category select korun:", reply_markup=markup)
+
+@bot.message_handler(commands=['on', 'off'])
+def toggle_category(message):
+    if message.chat.id == ADMIN_ID:
+        try:
+            cmd = message.text.split()
+            status = "🟢" if cmd[0] == "/on" else "🔴"
+            cat = cmd[1].lower()
+            if cat in cat_status:
+                cat_status[cat] = status
+                bot.reply_to(message, f"Success: {cat} ekhon {status}")
+        except:
+            bot.reply_to(message, "Usage: `/on 00fd` (ig, 2fa, fb, 00fd, 30fd)")
+
+@bot.message_handler(func=lambda message: message.text == "📤 Submit File")
+def show_categories(message):
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton(f"{cat_status['ig']} IG COOKIES", callback_data='s_ig'),
+        types.InlineKeyboardButton(f"{cat_status['2fa']} ANY IG 2FA", callback_data='s_2fa'),
+        types.InlineKeyboardButton(f"{cat_status['fb']} NUMBER FB 0FD 2FA", callback_data='s_fb'),
+        types.InlineKeyboardButton(f"{cat_status['00fd']} 00FD FB HOTMAIL 2FA", callback_data='s_00fd'),
+        types.InlineKeyboardButton(f"{cat_status['30fd']} 30FD FB HOTMAIL 2FA", callback_data='s_30fd')
+    )
+    bot.send_message(message.chat.id, "ক্যাটাগরি সিলেক্ট করুন:", reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('s_'))
+def handle_cat(call):
+    key = call.data.split('_')[1]
+    if cat_status[key] == "🔴":
+        bot.answer_callback_query(call.id, "এই আইডি এখন নেওয়া হচ্ছে না!", show_alert=True)
+    else:
+        msg = bot.send_message(call.message.chat.id, f"📁 আপনার {key.upper()} Excel (.xlsx) ফাইল পাঠান:")
+        bot.register_next_step_handler(msg, receive_excel)
+
+def receive_excel(message):
+    try:
+        if message.document and message.document.file_name.endswith('.xlsx'):
+            file_info = bot.get_file(message.document.file_id)
+            downloaded_file = bot.download_file(file_info.file_path)
+            wb = openpyxl.load_workbook(filename=io.BytesIO(downloaded_file), data_only=True)
+            sheet = wb.active
+            real_row_count = 0
+            for row in sheet.iter_rows(min_row=1, max_row=sheet.max_row):
+                if any(cell.value is not None for cell in row):
+                    real_row_count += 1
+            cursor.execute('UPDATE users SET total_ids = total_ids + ? WHERE user_id = ?', (real_row_count, message.chat.id))
+            conn.commit()
+            username = f"@{message.from_user.username}" if message.from_user.username else "No Username"
+            bot.send_message(ADMIN_ID, f"📩 **নতুন সাবমিশন!**\nইউজার: {message.from_user.first_name}\nইউজারনেম: {username}\nআইডি সংখ্যা: {real_row_count} pice", parse_mode="Markdown")
+            bot.forward_message(ADMIN_ID, message.chat.id, message.message_id)
+            bot.send_message(message.chat.id, f"✅ ফাইল জমা হয়েছে! আইডি: {real_row_count}")
+        else:
+            bot.send_message(message.chat.id, "❌ ভুল ফাইল!")
+    except:
+        bot.send_message(message.chat.id, "❌ সমস্যা হয়েছে।")
+
+bot.polling(none_stop=True)
+
